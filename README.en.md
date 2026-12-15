@@ -17,9 +17,21 @@ Download the EXE above or [build it from source](#build-from-source).
 2. Run `MiddleClickMove.exe`. Look for the two arrows in the system tray. Only one instance runs at a time.
 3. Right-click the tray icon to pause or resume (`暂停中键跨屏`), launch at sign-in (`开机启动`), or exit (`退出`). Launch at sign-in is off by default.
 
-To move elevated windows such as X-Mouse Button Control (XMBC), right-click the tray icon, choose **Restart as administrator** (`以管理员身份重新启动`), and approve the Windows UAC prompt. If you cancel, the original instance keeps running. Elevation applies only to the current session and leaves startup settings unchanged. To return to normal mode, exit and relaunch normally.
+To move elevated windows such as X-Mouse Button Control (XMBC), right-click the tray icon, choose **Restart as administrator** (`以管理员身份重新启动`), and approve the Windows UAC prompt. If you cancel, the original instance keeps running. This restart option applies only to the current session and leaves startup settings unchanged. To return to normal mode, exit and relaunch normally.
 
-The startup option sets the `MiddleClickMove` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Turn it off before moving the EXE. To uninstall, disable startup, exit the app, and delete the EXE.
+### Launch at sign-in
+
+Open **Launch at sign-in** (`开机启动`) from the tray menu. A native check mark indicates the current selection in the submenu. Changes take effect at the next sign-in.
+
+- **Off** (`关闭`, default) removes the startup entry. Removing an elevated task may require UAC approval.
+- **Normal** (`普通权限`) starts the current EXE through `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MiddleClickMove`. Turn this off before moving the EXE.
+- **Administrator** (`管理员权限`) requires an administrator account. A highest-privilege scheduled task starts the current EXE directly at interactive sign-in. No copy or shortcut is created. Setup may require UAC approval. Subsequent sign-ins do not. UAC stays enabled and no password is stored.
+
+Only one startup mode is active at a time. Avoid duplicate startup shortcuts or external launchers. To elevate immediately, use **Restart as administrator** separately.
+
+**Installation and updates.** Place the [release EXE](https://github.com/morty6688/MiddleClickMove/releases/latest) in a fixed directory writable only by administrators before enabling elevated startup. The task follows the full path without checking release tags or hashes. Anyone able to replace the file can change what runs elevated at sign-in. Avoid using a download or development directory.
+
+Exit the old instance and overwrite the same file with a trusted update. Before moving, renaming, or uninstalling, turn off startup from the original location. A copy in another directory will not overwrite those settings.
 
 ## How windows move
 

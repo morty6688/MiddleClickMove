@@ -10,7 +10,7 @@ using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-static class MiddleClickMove
+static partial class MiddleClickMove
 {
     const string Name = "MiddleClickMove";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -300,6 +300,7 @@ static class MiddleClickMove
 
     [STAThread]
     static void Main(string[] args) {
+        if(args.Length>0 && args[0]=="--startup") {ConfigureElevated(args);return;}
         bool admin=IsAdmin();
         bool takeover=admin && Array.IndexOf(args,"--take-over")>=0;
         using(var gate=new Mutex(false,@"Local\MiddleClickMove")) {
@@ -317,43 +318,9 @@ static class MiddleClickMove
         Application.EnableVisualStyles();
         using(var icon=TrayIcon())
         using(var tray=new NotifyIcon())
-        using(var menu=new ContextMenuStrip()) {
+        using(var owner=new Form {ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.None}) {
             tray.Icon=icon; tray.Text=label;
-            var pause=new ToolStripMenuItem("暂停中键跨屏"){CheckOnClick=true};
-            pause.CheckedChanged+=delegate {paused=pause.Checked;tray.Text=label+(paused?"（已暂停）":"");};
-            var startup=new ToolStripMenuItem("开机启动");
-            menu.Opening+=delegate {
-                startup.Checked=Command.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,Name,null));
-            };
-            startup.Click+=delegate {
-                try {
-                    using(var key=Registry.CurrentUser.CreateSubKey(RunKey)) {
-                        if(Command.Equals(key.GetValue(Name))) key.DeleteValue(Name);
-                        else if(key.GetValue(Name)==null) key.SetValue(Name,Command);
-                        else MessageBox.Show("已有其他路径的启动项，未覆盖。",Name);
-                    }
-                } catch(Exception ex){MessageBox.Show(ex.Message,Name);}
-            };
-            var elevate=new ToolStripMenuItem(admin?"当前为管理员模式":"以管理员身份重新启动"){Enabled=!admin};
-            elevate.Click+=async delegate {
-                if(admin || !elevate.Enabled) return;
-                elevate.Enabled=false;
-                try {
-                    // Keep the UI and mouse hook responsive while Windows shows UAC.
-                    if(await Task.Run((Func<bool>)StartElevated)) Application.ExitThread();
-                    else MessageBox.Show("未能启动管理员实例，当前实例继续运行。",Name);
-                } catch(System.ComponentModel.Win32Exception ex) {
-                    if(ex.NativeErrorCode!=1223) MessageBox.Show(ex.Message,Name);
-                } catch(Exception ex) {MessageBox.Show(ex.Message,Name);}
-                finally {elevate.Enabled=true;}
-            };
-            menu.Items.Add(pause);menu.Items.Add(startup);menu.Items.Add(elevate);
-            menu.Items.Add(new ToolStripSeparator());
-            if(requestAdmin && !admin) Application.Idle+=delegate {
-                if(requestAdmin) {requestAdmin=false;elevate.PerformClick();}
-            };
-            menu.Items.Add("退出",null,delegate {Application.ExitThread();});
-            tray.ContextMenuStrip=menu;
+            BindMenu(owner,tray,label,admin,requestAdmin);
             hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
             if(hook==Zero){MessageBox.Show("无法注册鼠标钩子",Name);return;}
             try {tray.Visible=true; Application.Run();}
