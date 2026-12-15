@@ -5,6 +5,8 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Security.Principal;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -21,7 +23,7 @@ static class MiddleClickMove
     static bool running;
     static readonly bool trace=Environment.GetEnvironmentVariable("MCM_TRACE")=="1";
     static void Log(string msg) {
-        if(trace) try { System.IO.File.AppendAllText(Application.ExecutablePath+".log",DateTime.Now.ToString("HH:mm:ss.fff")+" "+msg+"\r\n"); } catch {}
+        if(trace && !IsAdmin()) try { System.IO.File.AppendAllText(Application.ExecutablePath+".log",DateTime.Now.ToString("HH:mm:ss.fff")+" "+msg+"\r\n"); } catch {}
     }
 
     delegate IntPtr Hook(int code, IntPtr msg, IntPtr data);
@@ -43,6 +45,7 @@ static class MiddleClickMove
     [DllImport(U)] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport(U)] static extern IntPtr GetAncestor(IntPtr h,int flags);
     [DllImport(U)] static extern IntPtr SendMessageTimeout(IntPtr h,int msg,IntPtr wp,IntPtr lp,int flags,int timeout,out IntPtr result);
+    [DllImport(U)] static extern IntPtr GetForegroundWindow();
     [DllImport(U)] static extern bool IsZoomed(IntPtr h);
     [DllImport(U)] static extern bool IsIconic(IntPtr h);
     [DllImport(U)] static extern bool IsWindowVisible(IntPtr h);
@@ -63,6 +66,10 @@ static class MiddleClickMove
         var pt=(Point)Marshal.PtrToStructure(data,typeof(Point));
         h=GetAncestor(WindowFromPoint(pt),2);
         if(h==Zero || !IsWindowEnabled(h) || !IsWindowVisible(h) || IsIconic(h)) return false;
+        // Avoid synchronous hit tests against Explorer's taskbars.
+        var name=new StringBuilder(64);
+        GetClassName(h,name,name.Capacity);
+        if(name.ToString()=="Shell_TrayWnd" || name.ToString()=="Shell_SecondaryTrayWnd") return false;
         IntPtr result;
         var xy=new IntPtr((pt.X&65535)|(pt.Y<<16));
         bool ok=SendMessageTimeout(h,0x84,Zero,xy,2,35,out result)!=Zero;
@@ -75,10 +82,13 @@ static class MiddleClickMove
             if(msg.ToInt64()==0x207 && !paused) {
                 IntPtr h;
                 if(Caption(data,out h) && Monitors().Count>1) {
+                    bool background=GetForegroundWindow()!=h;
                     lock(queue) {
                         if(queue.Count<8) queue.Enqueue(h);
                         if(!running) {running=true;ThreadPool.QueueUserWorkItem(Drain);}
                     }
+                    // Let Windows activate a background caption through the real click.
+                    if(background) return CallNextHookEx(hook,code,msg,data);
                     captured=true;
                     return new IntPtr(1);
                 }
@@ -125,6 +135,18 @@ static class MiddleClickMove
         Rect r;
         return DwmGetWindowAttribute(h,9,out r,16)==0 && r.W>0 && r.H>0 ? r : outer;
     }
+    static Rect ScaleFrame(Rect frame,Rect src,Rect dst) {
+        int w=Math.Max(1,(int)Math.Round(Math.Min(1,frame.W/(double)src.W)*dst.W));
+        int h=Math.Max(1,(int)Math.Round(Math.Min(1,frame.H/(double)src.H)*dst.H));
+        int x=Map(frame.L,src.L,src.W-frame.W,dst.L,dst.W-w);
+        int y=Map(frame.T,src.T,src.H-frame.H,dst.T,dst.H-h);
+        return new Rect {L=x,T=y,R=x+w,B=y+h};
+    }
+    // SetWindowPos uses the outer rectangle. Invisible borders can change with DPI.
+    static Rect OuterForFrame(Rect desired,Rect outer,Rect frame) {
+        return new Rect {L=desired.L+outer.L-frame.L,T=desired.T+outer.T-frame.T,
+                         R=desired.R+outer.R-frame.R,B=desired.B+outer.B-frame.B};
+    }
     static bool Outside(Rect r,Rect a,int margin) {
         return r.L<a.L-margin || r.T<a.T-margin || r.R>a.R+margin || r.B>a.B+margin;
     }
@@ -147,8 +169,18 @@ static class MiddleClickMove
             if(!SetWindowPos(h,Zero,area.L,area.T,0,0,SteamPosition|NoSize)) return;
         }
     }
+    [DllImport(U,EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr h,int index);
+
+
     static void Move(IntPtr h) {
         if(!IsWindowVisible(h)||IsIconic(h)) return;
+        // The worker can run before Windows dispatches the button down.
+        // Never reactivate at the end of a move after the user has clicked elsewhere.
+        if(GetForegroundWindow()!=h) {
+            var timer=Stopwatch.StartNew();
+            while(GetForegroundWindow()!=h && timer.ElapsedMilliseconds<60) Thread.Sleep(2);
+            if(!IsWindowVisible(h) || !IsWindowEnabled(h) || IsIconic(h)) return;
+        }
         var ms=Monitors();
         if(ms.Count<2) return;
         ms.Sort(delegate(IntPtr x,IntPtr y){
@@ -159,9 +191,21 @@ static class MiddleClickMove
         if(index<0) return;
         IntPtr target=ms[(index+1)%ms.Count];
         Rect src=Work(ms[index]),dst=Work(target),r;
-        if(!GetWindowRect(h,out r)) return;
+        if(src.W<=0 || src.H<=0 || dst.W<=0 || dst.H<=0 || !GetWindowRect(h,out r)) return;
         int pid; GetWindowThreadProcessId(h,out pid);
         StringBuilder cls=new StringBuilder(128);GetClassName(h,cls,128);
+
+        // Fixed-size windows own their layout. Reposition after any system scaling.
+        const int GWL_STYLE=-16, WS_THICKFRAME=0x40000;
+        if(!IsZoomed(h) && (GetWindowLong(h,GWL_STYLE)&WS_THICKFRAME)==0) {
+            Rect actual;
+            int flags=0x14|NoSize;
+            if(!SetWindowPos(h,Zero,dst.L,dst.T,0,0,flags) ||
+               MonitorFromWindow(h,2)!=target || !GetWindowRect(h,out actual)) return;
+            SetWindowPos(h,Zero,Map(r.L,src.L,src.W-r.W,dst.L,dst.W-actual.W),
+                Map(r.T,src.T,src.H-r.H,dst.T,dst.H-actual.H),0,0,flags);
+            return;
+        }
         bool steam=false,futu=false;
         if(cls.ToString()=="SDL_app" || cls.ToString().StartsWith("Qt")) {
             using(var p=Process.GetProcessById(pid)) {
@@ -181,7 +225,13 @@ static class MiddleClickMove
             int w=Math.Min(r.W,dst.W),height=Math.Min(r.H,dst.H);
             int x=Map(r.L,src.L,src.W-r.W,dst.L,dst.W-w);
             int y=Map(r.T,src.T,src.H-r.H,dst.T,dst.H-height);
-            // Keep normal dimensions in physical pixels after WM_DPICHANGED.
+            Rect desired=new Rect();
+            if(!max) {
+                var visible=Frame(h,r);
+                desired=ScaleFrame(visible,src,dst);
+                var first=OuterForFrame(desired,r,visible);
+                x=first.L;y=first.T;w=first.W;height=first.H;
+            }
             int flags=20; // SWP_NOACTIVATE | SWP_NOZORDER
             if(!SetWindowPos(h,Zero,x,y,w,height,flags)) return;
             if(!Wait(()=>MonitorFromWindow(h,2)==target)) return;
@@ -192,12 +242,21 @@ static class MiddleClickMove
                 return now>0;
             }) || MonitorFromWindow(h,2)!=target) return;
             if(IsIconic(h)||IsZoomed(h)||!GetWindowRect(h,out r)) return;
+            if(!max) {
+                var adjusted=OuterForFrame(desired,r,Frame(h,r));
+                x=adjusted.L;y=adjusted.T;w=adjusted.W;height=adjusted.H;
+            }
             if(r.W!=w||r.H!=height||r.L!=x||r.T!=y)
                 SetWindowPos(h,Zero,x,y,w,height,flags);
             if(GetWindowRect(h,out r) && Outside(Frame(h,r),dst,0)) {
                 if(steam) SetWindowPos(h,Zero,x,y,w,height,SteamPosition);
-                else SetWindowPos(h,Zero,Math.Max(dst.L,Math.Min(r.L,dst.R-r.W)),
-                        Math.Max(dst.T,Math.Min(r.T,dst.B-r.H)),w,height,flags);
+                else {
+                    // An application may enforce its own minimum size.
+                    var f=Frame(h,r);
+                    int left=Math.Max(dst.L,Math.Min(f.L,dst.R-f.W));
+                    int top=Math.Max(dst.T,Math.Min(f.T,dst.B-f.H));
+                    SetWindowPos(h,Zero,r.L+left-f.L,r.T+top-f.T,0,0,flags|NoSize);
+                }
             }
         } finally {
             if(max && !IsIconic(h) && IsWindowVisible(h)) {
@@ -227,40 +286,78 @@ static class MiddleClickMove
             try {return (Icon)Icon.FromHandle(raw).Clone();} finally {DestroyIcon(raw);}
         }
     }
+    static bool IsAdmin() {
+        using(var identity=WindowsIdentity.GetCurrent())
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    static bool StartElevated() {
+        var info=new ProcessStartInfo(Application.ExecutablePath,"--take-over") {
+            UseShellExecute=true, Verb="runas", WorkingDirectory=Application.StartupPath
+        };
+        using(var child=Process.Start(info)) return child!=null;
+    }
+
     [STAThread]
-    static void Main() {
-        bool first;
-        using(var gate=new Mutex(true,@"Local\MiddleClickMove",out first)) {
-            if(!first) return;
-            SetThreadDpiAwarenessContext(new IntPtr(-4));
-            Application.EnableVisualStyles();
-            using(var icon=TrayIcon())
-            using(var tray=new NotifyIcon())
-            using(var menu=new ContextMenuStrip()) {
-                tray.Icon=icon; tray.Text=Name;
-                var pause=new ToolStripMenuItem("暂停中键跨屏"){CheckOnClick=true};
-                pause.CheckedChanged+=delegate {paused=pause.Checked;tray.Text=Name+(paused?"（已暂停）":"");};
-                var startup=new ToolStripMenuItem("开机启动");
-                menu.Opening+=delegate {
-                    startup.Checked=Command.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,Name,null));
-                };
-                startup.Click+=delegate {
-                    try {
-                        using(var key=Registry.CurrentUser.CreateSubKey(RunKey)) {
-                            if(Command.Equals(key.GetValue(Name))) key.DeleteValue(Name);
-                            else if(key.GetValue(Name)==null) key.SetValue(Name,Command);
-                            else MessageBox.Show("已有其他路径的启动项，未覆盖。",Name);
-                        }
-                    } catch(Exception ex){MessageBox.Show(ex.Message,Name);}
-                };
-                menu.Items.Add(pause);menu.Items.Add(startup);menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add("退出",null,delegate {Application.ExitThread();});
-                tray.ContextMenuStrip=menu;
-                hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
-                if(hook==Zero){MessageBox.Show("无法注册鼠标钩子",Name);return;}
-                try {tray.Visible=true; Application.Run();}
-                finally {UnhookWindowsHookEx(hook);tray.Visible=false;}
-            }
+    static void Main(string[] args) {
+        bool admin=IsAdmin();
+        bool takeover=admin && Array.IndexOf(args,"--take-over")>=0;
+        using(var gate=new Mutex(false,@"Local\MiddleClickMove")) {
+            // The old instance owns this mutex until its hook has been removed.
+            try { if(!gate.WaitOne(takeover ? 10000 : 0)) return; }
+            catch(AbandonedMutexException) { /* The previous owner already exited. */ }
+            try { Run(admin,Array.IndexOf(args,"--restart-as-admin")>=0); }
+            finally {gate.ReleaseMutex();}
+        }
+    }
+
+    static void Run(bool admin,bool requestAdmin) {
+        string label=admin ? Name+"（管理员）" : Name;
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        Application.EnableVisualStyles();
+        using(var icon=TrayIcon())
+        using(var tray=new NotifyIcon())
+        using(var menu=new ContextMenuStrip()) {
+            tray.Icon=icon; tray.Text=label;
+            var pause=new ToolStripMenuItem("暂停中键跨屏"){CheckOnClick=true};
+            pause.CheckedChanged+=delegate {paused=pause.Checked;tray.Text=label+(paused?"（已暂停）":"");};
+            var startup=new ToolStripMenuItem("开机启动");
+            menu.Opening+=delegate {
+                startup.Checked=Command.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,Name,null));
+            };
+            startup.Click+=delegate {
+                try {
+                    using(var key=Registry.CurrentUser.CreateSubKey(RunKey)) {
+                        if(Command.Equals(key.GetValue(Name))) key.DeleteValue(Name);
+                        else if(key.GetValue(Name)==null) key.SetValue(Name,Command);
+                        else MessageBox.Show("已有其他路径的启动项，未覆盖。",Name);
+                    }
+                } catch(Exception ex){MessageBox.Show(ex.Message,Name);}
+            };
+            var elevate=new ToolStripMenuItem(admin?"当前为管理员模式":"以管理员身份重新启动"){Enabled=!admin};
+            elevate.Click+=async delegate {
+                if(admin || !elevate.Enabled) return;
+                elevate.Enabled=false;
+                try {
+                    // Keep the UI and mouse hook responsive while Windows shows UAC.
+                    if(await Task.Run((Func<bool>)StartElevated)) Application.ExitThread();
+                    else MessageBox.Show("未能启动管理员实例，当前实例继续运行。",Name);
+                } catch(System.ComponentModel.Win32Exception ex) {
+                    if(ex.NativeErrorCode!=1223) MessageBox.Show(ex.Message,Name);
+                } catch(Exception ex) {MessageBox.Show(ex.Message,Name);}
+                finally {elevate.Enabled=true;}
+            };
+            menu.Items.Add(pause);menu.Items.Add(startup);menu.Items.Add(elevate);
+            menu.Items.Add(new ToolStripSeparator());
+            if(requestAdmin && !admin) Application.Idle+=delegate {
+                if(requestAdmin) {requestAdmin=false;elevate.PerformClick();}
+            };
+            menu.Items.Add("退出",null,delegate {Application.ExitThread();});
+            tray.ContextMenuStrip=menu;
+            hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
+            if(hook==Zero){MessageBox.Show("无法注册鼠标钩子",Name);return;}
+            try {tray.Visible=true; Application.Run();}
+            finally {UnhookWindowsHookEx(hook);tray.Visible=false;}
         }
     }
 }

@@ -17,14 +17,37 @@ Download the EXE above or [build it from source](#build-from-source).
 2. Run `MiddleClickMove.exe`. Look for the two arrows in the system tray. Only one instance runs at a time.
 3. Right-click the tray icon to pause or resume (`暂停中键跨屏`), launch at sign-in (`开机启动`), or exit (`退出`). Launch at sign-in is off by default.
 
+To move elevated windows such as X-Mouse Button Control (XMBC), right-click the tray icon, choose **Restart as administrator** (`以管理员身份重新启动`), and approve the Windows UAC prompt. If you cancel, the original instance keeps running. Elevation applies only to the current session and leaves startup settings unchanged. To return to normal mode, exit and relaunch normally.
+
 The startup option sets the `MiddleClickMove` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Turn it off before moving the EXE. To uninstall, disable startup, exit the app, and delete the EXE.
 
 ## How windows move
 
 - Windows must identify the clicked area as a title bar (`HTCAPTION`). Other middle clicks pass through to the application. With only one monitor, all middle clicks pass through.
+- When you middle-click a background title bar, Windows gets the click to activate the window before it moves. MiddleClickMove never pins it on top or requests focus again after the move. The application may also handle the middle click on its title bar.
+- Middle clicks on either taskbar pass through to Windows. MiddleClickMove does not monitor later foreground changes or reorder other windows.
 - Maximized windows are restored, moved, and maximized again. A two-pixel resize forces Futu Niuniu to redraw after a DPI change. If Steam’s maximized window misses the work area, the app adjusts its size and position separately to keep the title bar clear of the taskbar.
-- Normal windows keep their outer dimensions in physical pixels and their relative position where possible. If a window has to shrink, it keeps the smaller size on the return trip. Application minimum sizes may limit resizing.
+- Resizable normal windows keep their relative position and visible width and height as fractions of each monitor's work area. A centered window at 75% width and 75% height stays centered at those proportions. Calculations exclude the taskbar and invisible DWM borders. Minimum sizes and pixel rounding can affect the result.
+- For normal windows without a standard resizable frame, MiddleClickMove changes only the position and leaves scaling to Windows or the app. See the [FAQ](#faq) if controls are clipped.
 - Moves run sequentially on a worker thread. There is no idle polling. Elevated, exclusive fullscreen, or unresponsive windows may not move.
+
+## FAQ
+
+### Why are controls clipped or surrounded by blank space after a move?
+
+If a window moves but controls on the right or bottom disappear, especially between monitors with different scale factors, try **System (Enhanced)** scaling for the affected app only. MiddleClickMove does not change Windows compatibility settings automatically.
+
+For example, to try this with X-Mouse Button Control (XMBC), note the original setting first.
+
+1. Right-click **`XMouseButtonControl.exe`** and open **Properties → Compatibility → Change high DPI settings**. For other apps, use their own executable. Leave `MiddleClickMove.exe` at its default settings.
+2. Select **Override high DPI scaling behavior**, choose **System (Enhanced)** under **Scaling performed by**, then click **OK** and **Apply**.
+3. Quit XMBC from the system tray, restart it, and open its settings. Middle-click the title bar to move the window back and forth. Check the gear icons on the right and the buttons along the bottom.
+
+With this setting enabled, all 67 visible controls in XMBC 2.20.5 stayed within the window during three round trips between monitors at 300% and 200% scaling. Results vary by app. Fonts and icons may change in size or sharpness.
+
+**To undo the change**, clear the checkbox or restore the previous option, then fully quit and restart the affected app.
+
+If the window does not move at all, check where you clicked on the title bar and review [administrator permissions](#getting-started).
 
 ## Build from source
 
@@ -36,7 +59,7 @@ Pushes to `main`, pull requests targeting `main`, and manual runs of **Windows b
 
 ## Manual testing
 
-Try moving maximized, normal, and oversized windows in both directions between monitors with different scaling settings. Repeat quickly and check the maximize button and each edge. Check Futu Niuniu for blank areas on the right and bottom, and Steam for overlap with the taskbar. Verify that browser tab middle clicks, pause, resume, and exit still work.
+Try moving maximized, normal, and oversized windows in both directions between monitors with different scaling settings. Check a centered window at 75% of the work area width and height on both monitors. Repeat quickly and check the maximize button and each edge. Check Futu Niuniu for blank areas on the right and bottom, and Steam for overlap with the taskbar. Move Chrome from the secondary monitor over Codex on the primary monitor. Switch between Chrome, Codex, and a third application and verify that the selected window is visible in front each time. Verify that browser tab middle clicks, pause, resume, and exit still work.
 
 ## License
 
