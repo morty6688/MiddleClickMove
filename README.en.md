@@ -37,3 +37,7 @@ Pushes to `main`, pull requests targeting `main`, and manual runs of **Windows b
 ## Manual testing
 
 Try moving maximized, normal, and oversized windows in both directions between monitors with different scaling settings. Repeat quickly and check the maximize button and each edge. Check Futu Niuniu for blank areas on the right and bottom, and Steam for overlap with the taskbar. Verify that browser tab middle clicks, pause, resume, and exit still work.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
