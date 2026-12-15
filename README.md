@@ -1,13 +1,20 @@
 # MiddleClickMove
 
+简体中文 · [English](README.en.md)
+
+[![Windows 构建](https://github.com/morty6688/MiddleClickMove/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/morty6688/MiddleClickMove/actions/workflows/build.yml)
+[![最新版本](https://img.shields.io/github/v/release/morty6688/MiddleClickMove)](https://github.com/morty6688/MiddleClickMove/releases/latest)
+
+**[下载 Windows x64 EXE](https://github.com/morty6688/MiddleClickMove/releases/latest/download/MiddleClickMove.exe)** · [SHA-256 校验文件](https://github.com/morty6688/MiddleClickMove/releases/latest/download/SHA256SUMS.txt)
+
 在 Windows 11 x64 上，用鼠标中键点击窗口标题栏空白处，将窗口移到下一块显示器。双屏时往返移动，多屏时按工作区从左到右、同列从上到下循环。
 
 ## 使用
 
-从源码下载后，请先按[构建说明](#构建)生成 EXE。
+直接下载上方 EXE 即可使用。若下载的是源码，请先按[构建说明](#构建)生成 EXE。
 
 1. 如果正在使用 DisplayFusion，请先退出它或关闭它的标题栏中键移动功能，避免同一次点击移动两次。
-2. 双击 `bin\MiddleClickMove.exe`。程序在系统托盘显示双箭头图标，重复启动会自动退出。
+2. 双击 `MiddleClickMove.exe`。程序在系统托盘显示双箭头图标，重复启动会自动退出。
 3. 右键托盘图标可暂停、恢复、设置开机启动或退出。默认不开机启动。卸载前先取消开机启动，再退出并删除文件。
 
 开机启动只写入当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MiddleClickMove`。移动 EXE 前请先取消开机启动。
@@ -22,6 +29,10 @@
 ## 构建
 
 在项目目录运行 `.\build.ps1`。使用 Windows 自带的 .NET Framework 4.x 64 位 C# 编译器，输出单个 `bin\MiddleClickMove.exe`。重新编译前请先通过托盘退出旧版本。无需安装 DisplayFusion、AHK 或 NuGet 依赖。
+
+## 自动构建与发布
+
+推送到 `main`、向 `main` 提交 PR 或手动运行 Windows build 工作流时，GitHub Actions 会编译并提供 `MiddleClickMove-win-x64` 构建产物。推送 `v*` 标签还会发布包含 EXE 和校验文件的 GitHub Release。发布前可在 `releases/<标签>.md` 撰写版本说明，缺省时使用提交摘要。
 
 ## 手动验收
 

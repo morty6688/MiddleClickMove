@@ -1,0 +1,72 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          ./build.ps1
+          $hash = (Get-FileHash bin/MiddleClickMove.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  MiddleClickMove.exe" | Set-Content bin/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: MiddleClickMove-win-x64
+          if-no-files-found: error
+          path: |
+            bin/MiddleClickMove.exe
+            bin/SHA256SUMS.txt
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify files and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -n MiddleClickMove-win-x64 -D bin
+          (cd bin && sha256sum -c SHA256SUMS.txt)
+          notes="$RUNNER_TEMP/notes.md"
+          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+          if [[ -f "releases/$TAG.md" ]]; then
+            cat "releases/$TAG.md" > "$notes"
+          elif [[ -n "$previous" ]]; then
+            git log --no-merges --format='- %s' "$previous..HEAD" > "$notes"
+          else
+            git log --no-merges --format='- %s' > "$notes"
+          fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          if [[ -n "$previous" ]]; then
+            printf '\n**Full Changelog**: [%s...%s](%s/compare/%s...%s)\n' "$previous" "$TAG" "$url" "$previous" "$TAG" >> "$notes"
+          else
+            printf '\n**Full Changelog**: [%s](%s/commits/%s)\n' "$TAG" "$url" "$TAG" >> "$notes"
+          fi
+          gh release create "$TAG" --verify-tag --title "MiddleClickMove $TAG" --notes-file "$notes" bin/MiddleClickMove.exe bin/SHA256SUMS.txt
