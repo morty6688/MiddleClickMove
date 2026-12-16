@@ -298,7 +298,7 @@ static partial class MiddleClickMove
     }
 
     // EVENT_OBJECT_SHOW also fires when the launcher is reopened from its tray.
-    // Filter on the hook thread, then wait for Qt to create its CEF child off-thread.
+    // Filter on the hook thread and let the worker wait for the main UI.
     static void WindowShown(IntPtr eventHook,int evt,IntPtr h,int obj,int child,int thread,int time) {
         if(paused || obj!=0 || child!=0 || h==Zero || GetAncestor(h,3)!=h) return;
         var cls=new StringBuilder(64);
@@ -312,25 +312,55 @@ static partial class MiddleClickMove
         Task.Run(()=>CheckLauncherShown(h,pid,generation));
     }
 
+    static bool IsMaa(string app) {
+        return app=="mab" || app=="march7th launcher" || app=="onedragon-runtimelauncher";
+    }
+
+    static bool IsMaaMainWindow(IntPtr h) {
+        const int MainStyle=0x00050000; // WS_THICKFRAME | WS_MAXIMIZEBOX
+        return (GetWindowLong(h,-16)&MainStyle)==MainStyle && GetAncestor(h,3)==h;
+    }
+
+    static void MaximizeIfOversized(IntPtr h,IntPtr target,Rect dst) {
+        Rect r;
+        if(!NormalOn(h,target) || !IsMaaMainWindow(h) || !GetWindowRect(h,out r)) return;
+        var frame=Frame(h,r);
+        if(frame.W>dst.W || frame.H>dst.H) ShowWindowAsync(h,3);
+    }
+
     static async Task CheckLauncherShown(IntPtr h,int pid,int generation) {
         try {
-            if(AppName(h)!="hyp") return;
+            string app=AppName(h);
+            bool hyp=app=="hyp";
+            if(!hyp && !IsMaa(app)) return;
             IntPtr target=Zero;
+            bool triedFit=false;
             foreach(int delay in new[]{50,150,400,1000,2000}) {
                 await Task.Delay(delay).ConfigureAwait(false);
                 int current;
                 if(paused || generation!=Volatile.Read(ref moveGeneration) || GetAsyncKeyState(1)<0 ||
                    GetWindowThreadProcessId(h,out current)==0 || current!=pid || !IsWindowVisible(h) ||
                    IsIconic(h) || IsZoomed(h)) return;
-                if(!HasLauncherSurface(h)) continue;
+                if(hyp) {
+                    if(!HasLauncherSurface(h)) continue;
+                } else if(!IsMaaMainWindow(h)) continue;
                 if(target==Zero) target=MonitorFromWindow(h,2);
                 if(!NormalOn(h,target)) return;
                 Rect outer;
                 var dst=Work(target);
                 if(dst.W<=0 || dst.H<=0 || !GetWindowRect(h,out outer)) return;
                 if(!Outside(Frame(h,outer),dst,0)) continue;
-                if(!ClampPosition(h,dst) && NormalOn(h,target) && GetWindowRect(h,out outer))
+                if(!ClampPosition(h,dst) && NormalOn(h,target) && GetWindowRect(h,out outer)) {
+                    // Some Qt launchers enforce a minimum normal size larger than
+                    // the work area. Allow the resize to settle before maximizing.
+                    if(!hyp && triedFit) {
+                        MaximizeIfOversized(h,target,dst);
+                        return;
+                    }
                     FitOversizedWindow(h,dst,outer);
+                    triedFit=true;
+                }
+                if(!hyp) continue;
                 int dpi=GetDpiForWindow(h);
                 if(dpi>0 && NormalOn(h,target) && GetWindowRect(h,out outer))
                     RefreshExposedFrame(h,outer,dpi);
@@ -487,8 +517,14 @@ static partial class MiddleClickMove
             bool fits=ClampPosition(h,dst);
             bool dpiChanged=sourceDpi>0 && sourceDpi!=dpi;
             if(dpiChanged) RefreshLayout(h);
-            if(!fits && AppName(h)=="steamwebhelper")
-                SetWindowPos(h,Zero,x,y,w,height,SteamPosition);
+            if(!fits) {
+                var app=AppName(h);
+                if(app=="steamwebhelper") SetWindowPos(h,Zero,x,y,w,height,SteamPosition);
+                else if(!max && IsMaa(app)) {
+                    Thread.Sleep(100);
+                    if(GetAsyncKeyState(1)>=0) MaximizeIfOversized(h,target,dst);
+                }
+            }
             if(!max && dpiChanged && AppName(h)=="weixin")
                 CheckWeixinSize(h,target,desired,dpi);
         } finally {

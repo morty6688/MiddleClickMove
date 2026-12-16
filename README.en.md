@@ -58,12 +58,12 @@ Title bar detection and layout are independent. For normal windows without a sta
 | Xiaomi PC Manager | General child-window check | General bounds check and repositioning |
 | miHoYo Launcher (HYP) | App-specific, click the empty space at the top center, clear of the navigation area and window buttons | Repositions first, then scales down proportionally and refreshes the frame if needed |
 | Starward | Default detection | If a DPI change exposes the hidden frame margins, asks Starward to refresh the frame to remove white edges |
-| Honkai Impact 3rd (mab), March7th Assistant | App-specific, click the top center of the main window, clear of buttons on either end | General |
-| Zenless Zone Zero (OneDragon) | App-specific, click the gap between the app name on the left and the version information on the right | General |
+| Honkai Impact 3rd (mab), March7th Assistant | App-specific, click the top center of the main window, clear of buttons on either end | Maximizes only if the window still cannot fit after general correction |
+| Zenless Zone Zero (OneDragon) | App-specific, click the gap between the app name on the left and the version information on the right | Maximizes only if the window still cannot fit after general correction |
 | Steam | Native | Steam-specific correction only if the bounds are still off after general handling |
 | X-Mouse Button Control (XMBC) | Native | General, tested with both apps running as administrator and System (Enhanced) scaling enabled for XMBC |
 
-**The miHoYo Launcher also gets a bounds check when it opens.** While MiddleClickMove is running and unpaused, it briefly checks the main window when it first appears or reopens from the tray. It adjusts only out-of-bounds windows on their current monitor. No middle click is required. If the launcher runs as administrator, run MiddleClickMove as administrator too.
+**Automatic adjustment on open.** While running and unpaused, MiddleClickMove briefly checks the main windows of the miHoYo Launcher, mab, OneDragon and March7th Assistant when shown. It repositions out-of-bounds windows on the same monitor, then tries proportional scaling if necessary. If a game assistant’s minimum size still exceeds the work area, it maximizes on that monitor. Windows that already fit stay unchanged. Run MiddleClickMove as administrator for elevated apps.
 
 App-specific hit regions scale with DPI and apply only when a known main window reports a client-area hit. Custom layouts can change with app versions and window width. Use a visible gap clear of controls.
 
