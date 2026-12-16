@@ -15,7 +15,7 @@ Download the EXE above or [build it from source](#build-from-source).
 
 1. If you use DisplayFusion, quit it or disable its middle-click window movement feature to avoid moving the window twice.
 2. Run `MiddleClickMove.exe`. Look for the two arrows in the system tray. Only one instance runs at a time.
-3. Right-click the tray icon to pause or resume (`暂停中键跨屏`), launch at sign-in (`开机启动`), or exit (`退出`). Launch at sign-in is off by default.
+3. Right-click the tray icon to pause or resume (`暂停中键跨屏`), launch at sign-in (`开机启动`), or exit (`退出`). Choose **About** (`关于`) to see the running version and open the GitHub repository. Launch at sign-in is off by default.
 
 To move elevated windows such as X-Mouse Button Control (XMBC), right-click the tray icon, choose **Restart as administrator** (`以管理员身份重新启动`), and approve the Windows UAC prompt. If you cancel, the original instance keeps running. This restart option applies only to the current session and leaves startup settings unchanged. To return to normal mode, exit and relaunch normally.
 
