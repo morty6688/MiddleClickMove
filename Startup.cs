@@ -9,6 +9,9 @@ using Microsoft.Win32;
 static partial class MiddleClickMove
 {
     enum Mode { Off, Normal, Admin }
+    sealed class StartupPathConflictException : InvalidOperationException {
+        public StartupPathConflictException(string message) : base(message) {}
+    }
     static string Sid {
         get { using(var user=WindowsIdentity.GetCurrent()) return user.User.Value; }
     }
@@ -36,7 +39,7 @@ static partial class MiddleClickMove
             throw new InvalidOperationException("发现同名的其他计划任务，未修改。");
         string path=def.Actions[1].Path;
         if(!Same(path,Application.ExecutablePath))
-            throw new InvalidOperationException("管理员启动已绑定其他路径，请先从原程序关闭开机启动。\n\n"+path);
+            throw new StartupPathConflictException("管理员启动已绑定其他路径，请先从原程序关闭开机启动。\n\n"+path);
         return true;
     }
 
@@ -44,7 +47,7 @@ static partial class MiddleClickMove
         var value=Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,Name,null);
         if(value==null) return false;
         if(!Same(value as string,Command))
-            throw new InvalidOperationException("已有其他路径的启动项，请先从原程序关闭开机启动。");
+            throw new StartupPathConflictException("已有其他路径的启动项，请先从原程序关闭开机启动。");
         return true;
     }
 

@@ -18,7 +18,9 @@ static partial class MiddleClickMove
     static readonly IntPtr Zero = IntPtr.Zero;
     static readonly Hook callback = Mouse;
     static IntPtr hook;
-    static bool paused, captured;
+    static volatile bool paused;
+    static bool captured;
+    static int moveGeneration;
     static readonly Queue<IntPtr> queue = new Queue<IntPtr>();
     static bool running;
     static readonly bool trace=Environment.GetEnvironmentVariable("MCM_TRACE")=="1";
@@ -27,6 +29,10 @@ static partial class MiddleClickMove
     }
 
     delegate IntPtr Hook(int code, IntPtr msg, IntPtr data);
+    delegate void WinEvent(IntPtr hook,int evt,IntPtr h,int obj,int child,int thread,int time);
+    static readonly WinEvent shown=WindowShown;
+    [DllImport(U,SetLastError=true)] static extern IntPtr SetWinEventHook(int first,int last,IntPtr module,WinEvent proc,int pid,int tid,int flags);
+    [DllImport(U)] static extern bool UnhookWinEvent(IntPtr hook);
     delegate bool MonitorProc(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr param);
     [StructLayout(LayoutKind.Sequential)]
     struct Rect {
@@ -62,18 +68,69 @@ static partial class MiddleClickMove
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attr,out Rect r,int size);
     [DllImport(U)] static extern bool DestroyIcon(IntPtr icon);
 
+    // Only the main windows below need a DPI-scaled client-area fallback.
+    static bool AppCaption(IntPtr h,Point pt,string cls) {
+        const int MaximizeBox=0x10000;
+        if(!cls.StartsWith("Qt",StringComparison.Ordinal) || GetAncestor(h,3)!=h) return false;
+        Rect outer;
+        int dpi=GetDpiForWindow(h);
+        if(dpi<=0 || !GetWindowRect(h,out outer)) return false;
+        var frame=Frame(h,outer);
+        double unit=96.0/dpi;
+        double y=(pt.Y-frame.T)*unit;
+        double left=(pt.X-frame.L)*unit,right=(frame.R-pt.X)*unit;
+        if(y<0 || y>=32 || right<180 || left<64) return false;
+        // HYP's main window has no maximize button. Exclude the game rail and
+        // require the embedded Chromium surface, not a Qt dialog.
+        if((GetWindowLong(h,-16)&MaximizeBox)==0)
+            return y>=5 && left>=96 && cls.EndsWith("QWindowIcon",StringComparison.Ordinal) &&
+                   HasLauncherSurface(h) && AppName(h)=="hyp";
+        if(cls.EndsWith("QWindowIcon",StringComparison.Ordinal)) {
+            switch(AppName(h)) {
+                case "weixin": return true;
+                case "eudic": return left>=212 && right>=192;
+                // Qt 6 launchers draw their own title bars. Keep clear of the
+                // resize edge, navigation and OneDragon's version/download links.
+                case "mab":
+                case "march7th launcher":
+                    return y>=6 && left>=96;
+                case "onedragon-runtimelauncher":
+                    return y>=6 && left>=240 && right>=640;
+            }
+        }
+        // Futu has search on the left, a centered logo and trade controls on the right.
+        return cls.EndsWith("QWindow",StringComparison.Ordinal) && y>=5 &&
+               left>=360 && right>=360 && Math.Abs(left-right)>=220 && AppName(h)=="ftnn";
+    }
+
+    const int HTCLIENT=1, HTCAPTION=2;
+    static int HitTest(IntPtr window,IntPtr xy) {
+        IntPtr result;
+        return SendMessageTimeout(window,0x84,Zero,xy,2,35,out result)!=Zero
+            ? (int)result.ToInt64() : 0;
+    }
+
+    // Some custom frames delegate dragging to a child HWND. Require an explicit
+    // caption hit there too: a top strip alone could be a row of tabs.
+    static bool ChildCaption(IntPtr child,IntPtr root,IntPtr xy) {
+        return child!=root && GetAncestor(child,2)==root && HitTest(child,xy)==HTCAPTION;
+    }
+
     static bool Caption(IntPtr data, out IntPtr h) {
         var pt=(Point)Marshal.PtrToStructure(data,typeof(Point));
-        h=GetAncestor(WindowFromPoint(pt),2);
+        var child=WindowFromPoint(pt);
+        h=GetAncestor(child,2);
         if(h==Zero || !IsWindowEnabled(h) || !IsWindowVisible(h) || IsIconic(h)) return false;
         // Avoid synchronous hit tests against Explorer's taskbars.
         var name=new StringBuilder(64);
         GetClassName(h,name,name.Capacity);
         if(name.ToString()=="Shell_TrayWnd" || name.ToString()=="Shell_SecondaryTrayWnd") return false;
-        IntPtr result;
         var xy=new IntPtr((pt.X&65535)|(pt.Y<<16));
-        bool ok=SendMessageTimeout(h,0x84,Zero,xy,2,35,out result)!=Zero;
-        return ok && result.ToInt64()==2;
+        int hit=HitTest(h,xy);
+        if(hit==HTCAPTION) return true;
+        if(hit!=HTCLIENT) return false;
+        if(ChildCaption(child,h,xy)) return true;
+        return AppCaption(h,pt,name.ToString());
     }
 
     static IntPtr Mouse(int code,IntPtr msg,IntPtr data) {
@@ -82,6 +139,7 @@ static partial class MiddleClickMove
             if(msg.ToInt64()==0x207 && !paused) {
                 IntPtr h;
                 if(Caption(data,out h) && Monitors().Count>1) {
+                    Interlocked.Increment(ref moveGeneration);
                     bool background=GetForegroundWindow()!=h;
                     lock(queue) {
                         if(queue.Count<8) queue.Enqueue(h);
@@ -172,6 +230,194 @@ static partial class MiddleClickMove
     [DllImport(U,EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr h,int index);
 
 
+    [DllImport(U)] static extern short GetAsyncKeyState(int key);
+
+    // Weixin can resize itself once more after Qt finishes the DPI transition.
+    // Watch only a confirmed placement. Yield to user input or a queued move.
+    static void CheckWeixinSize(IntPtr h,IntPtr target,Rect desired,int dpi) {
+        Rect outer;
+        if(!GetWindowRect(h,out outer)) return;
+        var initial=Frame(h,outer);
+        if(!SameBounds(initial,desired)) return;
+        var timer=Stopwatch.StartNew();
+        while(timer.ElapsedMilliseconds<450) {
+            Thread.Sleep(16);
+            lock(queue) {if(queue.Count!=0) return;}
+            if(GetAsyncKeyState(1)<0 || GetForegroundWindow()!=h || IsIconic(h) || IsZoomed(h) ||
+               MonitorFromWindow(h,2)!=target || !GetWindowRect(h,out outer)) return;
+            var visible=Frame(h,outer);
+            if(visible.L!=desired.L || visible.T!=desired.T) return;
+            if(SameBounds(visible,desired)) continue;
+            int limit=16*dpi/96;
+            if(Math.Abs(visible.W-desired.W)>limit || Math.Abs(visible.H-desired.H)>limit) return;
+            var corrected=OuterForFrame(desired,outer,visible);
+            SetWindowPos(h,Zero,0,0,corrected.W,corrected.H,0x16); // NOMOVE | NOACTIVATE | NOZORDER
+            return;
+        }
+    }
+    // Invalidate after scaling without forcing synchronous painting or resizing.
+    [DllImport(U)] static extern bool RedrawWindow(IntPtr h,IntPtr rect,IntPtr region,int flags);
+    static void RefreshLayout(IntPtr h) {
+        RedrawWindow(h,Zero,Zero,0x81); // RDW_INVALIDATE | RDW_ALLCHILDREN
+    }
+    static string AppName(IntPtr h) {
+        int pid;
+        if(GetWindowThreadProcessId(h,out pid)==0) return null;
+        try {
+            using(var p=Process.GetProcessById(pid)) return p.ProcessName.ToLowerInvariant();
+        } catch(ArgumentException) {return null;}
+          catch(InvalidOperationException) {return null;}
+          catch(System.ComponentModel.Win32Exception) {return null;}
+    }
+
+    // Keep minimum sizes intact. A window larger than the work area stays
+    // anchored at the top/left on that axis.
+    static bool ClampPosition(IntPtr h,Rect dst) {
+        Rect r;
+        if(!GetWindowRect(h,out r)) return false;
+        var f=Frame(h,r);
+        if(!Outside(f,dst,0)) return true;
+        int left=Math.Max(dst.L,Math.Min(f.L,dst.R-f.W));
+        int top=Math.Max(dst.T,Math.Min(f.T,dst.B-f.H));
+        if(left!=f.L || top!=f.T)
+            SetWindowPos(h,Zero,r.L+left-f.L,r.T+top-f.T,0,0,20|NoSize);
+        return GetWindowRect(h,out r) && !Outside(Frame(h,r),dst,0);
+    }
+
+    static bool NormalOn(IntPtr h,IntPtr target) {
+        return IsWindowVisible(h) && !IsIconic(h) && !IsZoomed(h) && MonitorFromWindow(h,2)==target;
+    }
+
+    [DllImport(U,CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    static bool HasLauncherSurface(IntPtr h) {
+        var cls=new StringBuilder(64);
+        GetClassName(h,cls,cls.Capacity);
+        var surface=FindWindowEx(h,Zero,cls.ToString(),null);
+        return surface!=Zero && FindWindowEx(surface,Zero,"CefBrowserWindow",null)!=Zero;
+    }
+
+    // EVENT_OBJECT_SHOW also fires when the launcher is reopened from its tray.
+    // Filter on the hook thread, then wait for Qt to create its CEF child off-thread.
+    static void WindowShown(IntPtr eventHook,int evt,IntPtr h,int obj,int child,int thread,int time) {
+        if(paused || obj!=0 || child!=0 || h==Zero || GetAncestor(h,3)!=h) return;
+        var cls=new StringBuilder(64);
+        GetClassName(h,cls,cls.Capacity);
+        string name=cls.ToString();
+        if(!name.StartsWith("Qt",StringComparison.Ordinal) ||
+           !name.EndsWith("QWindowIcon",StringComparison.Ordinal)) return;
+        int pid;
+        if(GetWindowThreadProcessId(h,out pid)==0) return;
+        int generation=Volatile.Read(ref moveGeneration);
+        Task.Run(()=>CheckLauncherShown(h,pid,generation));
+    }
+
+    static async Task CheckLauncherShown(IntPtr h,int pid,int generation) {
+        try {
+            if(AppName(h)!="hyp") return;
+            IntPtr target=Zero;
+            foreach(int delay in new[]{50,150,400,1000,2000}) {
+                await Task.Delay(delay).ConfigureAwait(false);
+                int current;
+                if(paused || generation!=Volatile.Read(ref moveGeneration) || GetAsyncKeyState(1)<0 ||
+                   GetWindowThreadProcessId(h,out current)==0 || current!=pid || !IsWindowVisible(h) ||
+                   IsIconic(h) || IsZoomed(h)) return;
+                if(!HasLauncherSurface(h)) continue;
+                if(target==Zero) target=MonitorFromWindow(h,2);
+                if(!NormalOn(h,target)) return;
+                Rect outer;
+                var dst=Work(target);
+                if(dst.W<=0 || dst.H<=0 || !GetWindowRect(h,out outer)) return;
+                if(!Outside(Frame(h,outer),dst,0)) continue;
+                if(!ClampPosition(h,dst) && NormalOn(h,target) && GetWindowRect(h,out outer))
+                    FitOversizedWindow(h,dst,outer);
+                int dpi=GetDpiForWindow(h);
+                if(dpi>0 && NormalOn(h,target) && GetWindowRect(h,out outer))
+                    RefreshExposedFrame(h,outer,dpi);
+            }
+        } catch(Exception ex) { Log(ex.ToString()); }
+    }
+
+    static void RefreshExposedFrame(IntPtr h,Rect outer,int dpi) {
+        // Starward and HYP normally hide about 5 logical pixels on each side.
+        var frame=Frame(h,outer);
+        if(frame.L-outer.L>=dpi/32 || outer.R-frame.R>=dpi/32) return;
+        const int WM_DWMCOMPOSITIONCHANGED=0x031E;
+        IntPtr ignored;
+        SendMessageTimeout(h,WM_DWMCOMPOSITIONCHANGED,Zero,Zero,2,100,out ignored);
+    }
+
+    // Opt in only for custom frames known to accept resizing. Leave other
+    // fixed-size dialogs alone even when the work area is too small.
+    static void FitOversizedWindow(IntPtr h,Rect dst,Rect outer) {
+        double scale=Math.Min((double)dst.W/outer.W,(double)dst.H/outer.H);
+        if(scale>=1) return;
+        int w=Math.Max(1,(int)Math.Round(outer.W*scale));
+        int height=Math.Max(1,(int)Math.Round(outer.H*scale));
+        SetWindowPos(h,Zero,Map(outer.L,dst.L,dst.W-outer.W,dst.L,dst.W-w),
+            Map(outer.T,dst.T,dst.H-outer.H,dst.T,dst.H-height),w,height,20);
+    }
+
+    // Fixed frames can change size asynchronously after the first placement.
+    // Recheck briefly, yielding to user input or the next queued move.
+    static void MoveFixed(IntPtr h,IntPtr target,Rect src,Rect dst,Rect original) {
+        int before=GetDpiForWindow(h);
+        Rect actual;
+        const int flags=20|NoSize;
+        if(!SetWindowPos(h,Zero,dst.L,dst.T,0,0,flags) ||
+           !NormalOn(h,target) || !GetWindowRect(h,out actual)) return;
+        int x=Map(original.L,src.L,src.W-original.W,dst.L,dst.W-actual.W);
+        int y=Map(original.T,src.T,src.H-original.H,dst.T,dst.H-actual.H);
+        if(!SetWindowPos(h,Zero,x,y,0,0,flags) || !NormalOn(h,target)) return;
+        bool fits=ClampPosition(h,dst);
+        int dpi=GetDpiForWindow(h);
+        bool changed=before>0 && dpi>0 && before!=dpi;
+        if(!changed && fits) return;
+        var cls=new StringBuilder(64);
+        GetClassName(h,cls,cls.Capacity);
+        bool mayShrink=cls.ToString().StartsWith("Qt",StringComparison.Ordinal) &&
+                       HasLauncherSurface(h) && AppName(h)=="hyp";
+        bool refresh=mayShrink || (cls.ToString()=="WinUIDesktopWin32WindowClass" && AppName(h)=="starward");
+        if(!changed && !mayShrink) return;
+        RefreshLayout(h);
+        var timer=Stopwatch.StartNew();
+        while(timer.ElapsedMilliseconds<450) {
+            Thread.Sleep(30);
+            lock(queue) {if(queue.Count!=0) return;}
+            if(GetAsyncKeyState(1)<0 || !NormalOn(h,target) || !GetWindowRect(h,out actual)) return;
+            if(Outside(Frame(h,actual),dst,0)) {
+                if(!ClampPosition(h,dst)) {
+                    if(!mayShrink || !NormalOn(h,target) || !GetWindowRect(h,out actual)) return;
+                    FitOversizedWindow(h,dst,actual);
+                    mayShrink=false;
+                }
+                continue;
+            }
+            if(refresh && dpi>0) {
+                RefreshExposedFrame(h,actual,dpi);
+                refresh=false;
+            }
+        }
+    }
+
+    static void FinishMaximized(IntPtr h,IntPtr target,Rect dst) {
+        ShowWindowAsync(h,3);
+        if(!Wait(()=>IsZoomed(h)) || MonitorFromWindow(h,2)!=target) return;
+        RefreshLayout(h);
+        var cls=new StringBuilder(128);
+        GetClassName(h,cls,cls.Capacity);
+        Rect r;
+        if(cls.ToString()=="SDL_app" && GetWindowRect(h,out r) &&
+           !SameBounds(r,dst) && AppName(h)=="steamwebhelper") {
+            AlignSteam(h,target,dst);
+        } else if(cls.ToString().StartsWith("Qt",StringComparison.Ordinal) && AppName(h)=="ftnn") {
+            // Futu can retain a stale backing surface even with correct bounds.
+            SetWindowPos(h,Zero,dst.L,dst.T,dst.W-2,dst.H,20);
+            if(IsZoomed(h) && MonitorFromWindow(h,2)==target)
+                SetWindowPos(h,Zero,dst.L,dst.T,dst.W,dst.H,20);
+        }
+    }
+
     static void Move(IntPtr h) {
         if(!IsWindowVisible(h)||IsIconic(h)) return;
         // The worker can run before Windows dispatches the button down.
@@ -192,26 +438,14 @@ static partial class MiddleClickMove
         IntPtr target=ms[(index+1)%ms.Count];
         Rect src=Work(ms[index]),dst=Work(target),r;
         if(src.W<=0 || src.H<=0 || dst.W<=0 || dst.H<=0 || !GetWindowRect(h,out r)) return;
-        int pid; GetWindowThreadProcessId(h,out pid);
-        StringBuilder cls=new StringBuilder(128);GetClassName(h,cls,128);
 
         // Fixed-size windows own their layout. Reposition after any system scaling.
         const int GWL_STYLE=-16, WS_THICKFRAME=0x40000;
         if(!IsZoomed(h) && (GetWindowLong(h,GWL_STYLE)&WS_THICKFRAME)==0) {
-            Rect actual;
-            int flags=0x14|NoSize;
-            if(!SetWindowPos(h,Zero,dst.L,dst.T,0,0,flags) ||
-               MonitorFromWindow(h,2)!=target || !GetWindowRect(h,out actual)) return;
-            SetWindowPos(h,Zero,Map(r.L,src.L,src.W-r.W,dst.L,dst.W-actual.W),
-                Map(r.T,src.T,src.H-r.H,dst.T,dst.H-actual.H),0,0,flags);
+            MoveFixed(h,target,src,dst,r);
             return;
         }
-        bool steam=false,futu=false;
-        if(cls.ToString()=="SDL_app" || cls.ToString().StartsWith("Qt")) {
-            using(var p=Process.GetProcessById(pid)) {
-                steam=p.ProcessName=="steamwebhelper"; futu=p.ProcessName=="FTNN";
-            }
-        }
+        int sourceDpi=GetDpiForWindow(h);
         bool max=IsZoomed(h);
         if(max) {
             ShowWindowAsync(h,9);
@@ -242,35 +476,23 @@ static partial class MiddleClickMove
                 return now>0;
             }) || MonitorFromWindow(h,2)!=target) return;
             if(IsIconic(h)||IsZoomed(h)||!GetWindowRect(h,out r)) return;
+            // Recalculate the outer frame using the destination DPI.
             if(!max) {
                 var adjusted=OuterForFrame(desired,r,Frame(h,r));
                 x=adjusted.L;y=adjusted.T;w=adjusted.W;height=adjusted.H;
             }
-            if(r.W!=w||r.H!=height||r.L!=x||r.T!=y)
+            if(r.W!=w || r.H!=height || r.L!=x || r.T!=y)
                 SetWindowPos(h,Zero,x,y,w,height,flags);
-            if(GetWindowRect(h,out r) && Outside(Frame(h,r),dst,0)) {
-                if(steam) SetWindowPos(h,Zero,x,y,w,height,SteamPosition);
-                else {
-                    // An application may enforce its own minimum size.
-                    var f=Frame(h,r);
-                    int left=Math.Max(dst.L,Math.Min(f.L,dst.R-f.W));
-                    int top=Math.Max(dst.T,Math.Min(f.T,dst.B-f.H));
-                    SetWindowPos(h,Zero,r.L+left-f.L,r.T+top-f.T,0,0,flags|NoSize);
-                }
-            }
+            if(!NormalOn(h,target)) return;
+            bool fits=ClampPosition(h,dst);
+            bool dpiChanged=sourceDpi>0 && sourceDpi!=dpi;
+            if(dpiChanged) RefreshLayout(h);
+            if(!fits && AppName(h)=="steamwebhelper")
+                SetWindowPos(h,Zero,x,y,w,height,SteamPosition);
+            if(!max && dpiChanged && AppName(h)=="weixin")
+                CheckWeixinSize(h,target,desired,dpi);
         } finally {
-            if(max && !IsIconic(h) && IsWindowVisible(h)) {
-                ShowWindowAsync(h,3);
-                if(Wait(()=>IsZoomed(h)) && MonitorFromWindow(h,2)==target) {
-                    if(steam) AlignSteam(h,target,dst);
-                    else if(futu) {
-                        // Qt can leave a stale backing surface despite correct DWM bounds.
-                        SetWindowPos(h,Zero,dst.L,dst.T,dst.W-2,dst.H,20);
-                        if(IsZoomed(h) && MonitorFromWindow(h,2)==target)
-                            SetWindowPos(h,Zero,dst.L,dst.T,dst.W,dst.H,20);
-                    }
-                }
-            }
+            if(max && !IsIconic(h) && IsWindowVisible(h)) FinishMaximized(h,target,dst);
         }
     }
 
@@ -323,8 +545,15 @@ static partial class MiddleClickMove
             BindMenu(owner,tray,label,admin,requestAdmin);
             hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
             if(hook==Zero){MessageBox.Show("无法注册鼠标钩子",Name);return;}
+            const int ObjectShow=0x8002, SkipOwnProcess=2;
+            var showHook=SetWinEventHook(ObjectShow,ObjectShow,Zero,shown,0,0,SkipOwnProcess);
+            if(showHook==Zero) Log("Window show hook failed: "+Marshal.GetLastWin32Error());
             try {tray.Visible=true; Application.Run();}
-            finally {UnhookWindowsHookEx(hook);tray.Visible=false;}
+            finally {
+                if(showHook!=Zero) UnhookWinEvent(showHook);
+                UnhookWindowsHookEx(hook);
+                tray.Visible=false;
+            }
         }
     }
 }

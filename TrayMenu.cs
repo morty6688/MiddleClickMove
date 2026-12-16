@@ -23,7 +23,12 @@ static partial class MiddleClickMove
             throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
-    static int ShowMenu(IntPtr owner,Point position,bool admin,Mode? mode) {
+    static string StartupTitle(Mode? mode,bool otherPath) {
+        if(otherPath) return "开机启动 · 已绑定其他路径";
+        return mode.HasValue?"开机启动 · "+Modes[(int)mode.Value]:"开机启动（无法读取）";
+    }
+
+    static int ShowMenu(IntPtr owner,Point position,bool admin,Mode? mode,bool otherPath) {
         const int Checked=8,Disabled=1,Popup=16,Separator=0x800;
         const int ReturnCommand=0x100,RightButton=2,NoNotify=0x80;
         IntPtr root=CreatePopupMenu();
@@ -32,7 +37,7 @@ static partial class MiddleClickMove
             AddItem(root,PauseId,"暂停中键跨屏",paused?Checked:0);
             IntPtr sub=CreatePopupMenu();
             if(sub==Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-            string title=mode.HasValue?"开机启动 · "+Modes[(int)mode.Value]:"开机启动（无法读取）";
+            string title=StartupTitle(mode,otherPath);
             if(!AppendMenu(root,Popup,sub,title)) {
                 int error=Marshal.GetLastWin32Error();
                 DestroyMenu(sub);
@@ -61,9 +66,11 @@ static partial class MiddleClickMove
                 if(!elevate) {
                     var point=Cursor.Position;
                     Mode? mode=null;
+                    bool otherPath=false;
                     try {mode=await Task.Run((Func<Mode>)ReadMode);}
+                    catch(StartupPathConflictException) {otherPath=true;}
                     catch(Exception ex) {Log(ex.ToString());}
-                    id=ShowMenu(owner.Handle,point,admin,mode);
+                    id=ShowMenu(owner.Handle,point,admin,mode,otherPath);
                 }
                 if(id==PauseId) {
                     paused=!paused;

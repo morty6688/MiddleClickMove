@@ -21,7 +21,7 @@ To move elevated windows such as X-Mouse Button Control (XMBC), right-click the 
 
 ### Launch at sign-in
 
-Open **Launch at sign-in** (`开机启动`) from the tray menu. A native check mark indicates the current selection in the submenu. Changes take effect at the next sign-in.
+Open **Launch at sign-in** (`开机启动`) from the tray menu. A native check mark indicates the current selection in the submenu. Changes take effect at the next sign-in. If you see `开机启动 · 已绑定其他路径`, the startup entry points to another copy of the EXE. To switch paths, disable startup from the original copy first.
 
 - **Off** (`关闭`, default) removes the startup entry. Removing an elevated task may require UAC approval.
 - **Normal** (`普通权限`) starts the current EXE through `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MiddleClickMove`. Turn this off before moving the EXE.
@@ -35,13 +35,37 @@ Exit the old instance and overwrite the same file with a trusted update. Before 
 
 ## How windows move
 
-- Windows must identify the clicked area as a title bar (`HTCAPTION`). Other middle clicks pass through to the application. With only one monitor, all middle clicks pass through.
+Both title bar detection and layout use native behavior first, then general checks, then app-specific fixes.
+
+- A top-level `HTCAPTION` hit triggers a move. For `HTCLIENT`, the child window under the pointer can also report `HTCAPTION`. Proximity to the top edge alone never triggers a move. With only one monitor, all middle clicks pass through.
 - When you middle-click a background title bar, Windows gets the click to activate the window before it moves. MiddleClickMove never pins it on top or requests focus again after the move. The application may also handle the middle click on its title bar.
 - Middle clicks on either taskbar pass through to Windows. MiddleClickMove does not monitor later foreground changes or reorder other windows.
-- Maximized windows are restored, moved, and maximized again. A two-pixel resize forces Futu Niuniu to redraw after a DPI change. If Steam’s maximized window misses the work area, the app adjusts its size and position separately to keep the title bar clear of the taskbar.
+- Windows and the app handle scaling first. MiddleClickMove then checks the bounds and moves the window back into the work area if needed. A DPI change or re-maximization requests a repaint, which cannot guarantee that controls are rearranged.
+- Maximized windows are restored, moved to the target monitor, and maximized again.
 - Resizable normal windows keep their relative position and visible width and height as fractions of each monitor's work area. A centered window at 75% width and 75% height stays centered at those proportions. Calculations exclude the taskbar and invisible DWM borders. Minimum sizes and pixel rounding can affect the result.
-- For normal windows without a standard resizable frame, MiddleClickMove changes only the position and leaves scaling to Windows or the app. See the [FAQ](#faq) if controls are clipped.
+- For normal windows without a standard resizable frame, MiddleClickMove changes only the position by default and leaves scaling to Windows or the app. See the [FAQ](#faq) if controls are clipped.
 - Moves run sequentially on a worker thread. There is no idle polling. Elevated, exclusive fullscreen, or unresponsive windows may not move.
+
+### App compatibility
+
+Title bar detection and layout are independent. For normal windows without a standard resizable frame, a DPI change starts a bounds check lasting about 450 ms. MiddleClickMove first repositions windows that extend beyond the work area. Only the miHoYo Launcher is scaled down proportionally if it still does not fit. It shares Starward’s frame refresh, which runs only when hidden margins become visible.
+
+| App | Title bar detection | Layout after moving |
+| --- | --- | --- |
+| Weixin | App-specific, use the empty space at the top center | Corrects one small size drift within 450 ms of a DPI change for resizable normal windows |
+| Eudic | App-specific, use the empty space at the top center | General |
+| Futu Niuniu | App-specific, use the gaps on either side of the centered logo, away from search and trading controls | Shrinks the width by two pixels and restores it after re-maximizing to refresh blank areas |
+| Xiaomi PC Manager | General child-window check | General bounds check and repositioning |
+| miHoYo Launcher (HYP) | App-specific, click the empty space at the top center, clear of the navigation area and window buttons | Repositions first, then scales down proportionally and refreshes the frame if needed |
+| Starward | Default detection | If a DPI change exposes the hidden frame margins, asks Starward to refresh the frame to remove white edges |
+| Honkai Impact 3rd (mab), March7th Assistant | App-specific, click the top center of the main window, clear of buttons on either end | General |
+| Zenless Zone Zero (OneDragon) | App-specific, click the gap between the app name on the left and the version information on the right | General |
+| Steam | Native | Steam-specific correction only if the bounds are still off after general handling |
+| X-Mouse Button Control (XMBC) | Native | General, tested with both apps running as administrator and System (Enhanced) scaling enabled for XMBC |
+
+**The miHoYo Launcher also gets a bounds check when it opens.** While MiddleClickMove is running and unpaused, it briefly checks the main window when it first appears or reopens from the tray. It adjusts only out-of-bounds windows on their current monitor. No middle click is required. If the launcher runs as administrator, run MiddleClickMove as administrator too.
+
+App-specific hit regions scale with DPI and apply only when a known main window reports a client-area hit. Custom layouts can change with app versions and window width. Use a visible gap clear of controls.
 
 ## FAQ
 
