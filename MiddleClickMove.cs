@@ -18,6 +18,7 @@ static partial class MiddleClickMove
     static readonly IntPtr Zero = IntPtr.Zero;
     static readonly Hook callback = Mouse;
     static IntPtr hook;
+    static bool mouseSeen;
     static volatile bool paused;
     static bool captured;
     static int moveGeneration;
@@ -50,7 +51,7 @@ static partial class MiddleClickMove
     [DllImport(U)] static extern IntPtr CallNextHookEx(IntPtr h,int code,IntPtr msg,IntPtr data);
     [DllImport(U)] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport(U)] static extern IntPtr GetAncestor(IntPtr h,int flags);
-    [DllImport(U)] static extern IntPtr SendMessageTimeout(IntPtr h,int msg,IntPtr wp,IntPtr lp,int flags,int timeout,out IntPtr result);
+    [DllImport(U,SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr h,int msg,IntPtr wp,IntPtr lp,int flags,int timeout,out IntPtr result);
     [DllImport(U)] static extern IntPtr GetForegroundWindow();
     [DllImport(U)] static extern bool IsZoomed(IntPtr h);
     [DllImport(U)] static extern bool IsIconic(IntPtr h);
@@ -104,10 +105,15 @@ static partial class MiddleClickMove
     }
 
     const int HTCLIENT=1, HTCAPTION=2;
+    [DllImport("kernel32.dll")] static extern void SetLastError(int error);
     static int HitTest(IntPtr window,IntPtr xy) {
         IntPtr result;
-        return SendMessageTimeout(window,0x84,Zero,xy,2,35,out result)!=Zero
-            ? (int)result.ToInt64() : 0;
+        long start=Stopwatch.GetTimestamp();
+        SetLastError(0);
+        if(SendMessageTimeout(window,0x84,Zero,xy,2,35,out result)!=Zero)
+            return (int)result.ToInt64();
+        Diagnose("hit-test-failed error="+Marshal.GetLastWin32Error()+" elapsedMs="+ElapsedMs(start),window);
+        return 0;
     }
 
     // Some custom frames delegate dragging to a child HWND. Require an explicit
@@ -133,26 +139,83 @@ static partial class MiddleClickMove
         return AppCaption(h,pt,name.ToString());
     }
 
-    static IntPtr Mouse(int code,IntPtr msg,IntPtr data) {
-        if(code>=0) {
-            if(msg.ToInt64()==0x208 && captured) {captured=false;return new IntPtr(1);}
-            if(msg.ToInt64()==0x207 && !paused) {
-                IntPtr h;
-                if(Caption(data,out h) && Monitors().Count>1) {
-                    Interlocked.Increment(ref moveGeneration);
-                    bool background=GetForegroundWindow()!=h;
-                    lock(queue) {
-                        if(queue.Count<8) queue.Enqueue(h);
-                        if(!running) {running=true;ThreadPool.QueueUserWorkItem(Drain);}
-                    }
-                    // Let Windows activate a background caption through the real click.
-                    if(background) return CallNextHookEx(hook,code,msg,data);
-                    captured=true;
-                    return new IntPtr(1);
-                }
+    [DllImport(U)] static extern bool GetCursorPos(out Point point);
+
+    static IntPtr InstallMouseHook() {
+        return SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
+    }
+
+    // The low-level callback and this timer share the dedicated mouse thread.
+    // Windows can silently drop a timed-out hook without invalidating our field.
+    static System.Windows.Forms.Timer WatchMouseHook() {
+        Point last;
+        bool sampled=GetCursorPos(out last);
+        int missed=0;
+        var retryDelay=new Stopwatch();
+        var interval=Stopwatch.StartNew();
+        var timer=new System.Windows.Forms.Timer {Interval=1000};
+        timer.Tick+=delegate {
+            long gap=interval.ElapsedMilliseconds;
+            interval.Restart();
+            if(gap>=1500) Diagnose("watchdog-delayed intervalMs="+gap);
+            Point current;
+            bool valid=GetCursorPos(out current);
+            bool missedMove=!mouseSeen && valid && sampled && current!=last;
+            sampled=valid;
+            last=current;
+            if(mouseSeen) retryDelay.Reset();
+            if(mouseSeen || !valid) missed=0;
+            mouseSeen=false;
+            // Software can warp the pointer without producing low-level input.
+            // Limit retries until the new hook receives its first event.
+            if(retryDelay.IsRunning && retryDelay.ElapsedMilliseconds<30000) return;
+            if(!missedMove || ++missed<2) return;
+
+            missed=0;
+            // Keep the existing hook if registration fails. Retry on further movement.
+            var replacement=InstallMouseHook();
+            if(replacement==Zero) {
+                Diagnose("recovery-failed error="+Marshal.GetLastWin32Error());
+                return;
             }
+            var previous=hook;
+            hook=replacement;
+            UnhookWindowsHookEx(previous);
+            retryDelay.Restart();
+            captured=false;
+            Diagnose("hook-reinstalled missedSamples=2");
+        };
+        timer.Start();
+        return timer;
+    }
+
+    static IntPtr Mouse(int code,IntPtr msg,IntPtr data) {
+        if(code<0) return CallNextHookEx(hook,code,msg,data);
+        long start=Stopwatch.GetTimestamp();
+        IntPtr target=Zero;
+        bool consume=HandleMouse(msg,data,ref target);
+        long local=ElapsedMs(start);
+        var result=consume ? new IntPtr(1) : CallNextHookEx(hook,code,msg,data);
+        long total=ElapsedMs(start);
+        if(total>=50)
+            Diagnose("slow-callback event=0x"+msg.ToInt64().ToString("X")+" localMs="+local+" totalMs="+total,target);
+        return result;
+    }
+
+    static bool HandleMouse(IntPtr msg,IntPtr data,ref IntPtr h) {
+        mouseSeen=true;
+        if(msg.ToInt64()==0x208 && captured) {captured=false;return true;}
+        if(msg.ToInt64()!=0x207 || paused || !Caption(data,out h) || Monitors().Count<2)
+            return false;
+        Interlocked.Increment(ref moveGeneration);
+        bool background=GetForegroundWindow()!=h;
+        lock(queue) {
+            if(queue.Count<8) queue.Enqueue(h);
+            if(!running) {running=true;ThreadPool.QueueUserWorkItem(Drain);}
         }
-        return CallNextHookEx(hook,code,msg,data);
+        // Let Windows activate a background caption through the real click.
+        captured=!background;
+        return captured;
     }
 
     static void Drain(object unused) {
@@ -298,7 +361,7 @@ static partial class MiddleClickMove
     }
 
     // EVENT_OBJECT_SHOW also fires when the launcher is reopened from its tray.
-    // Filter on the hook thread and let the worker wait for the main UI.
+    // Filter on the tray thread and let the worker wait for the main UI.
     static void WindowShown(IntPtr eventHook,int evt,IntPtr h,int obj,int child,int thread,int time) {
         if(paused || obj!=0 || child!=0 || h==Zero || GetAncestor(h,3)!=h) return;
         var cls=new StringBuilder(64);
@@ -579,16 +642,23 @@ static partial class MiddleClickMove
         using(var owner=new Form {ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.None}) {
             tray.Icon=icon; tray.Text=label;
             BindMenu(owner,tray,label,admin,requestAdmin);
-            hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
-            if(hook==Zero){MessageBox.Show("无法注册鼠标钩子",Name);return;}
-            const int ObjectShow=0x8002, SkipOwnProcess=2;
-            var showHook=SetWinEventHook(ObjectShow,ObjectShow,Zero,shown,0,0,SkipOwnProcess);
-            if(showHook==Zero) Log("Window show hook failed: "+Marshal.GetLastWin32Error());
-            try {tray.Visible=true; Application.Run();}
-            finally {
-                if(showHook!=Zero) UnhookWinEvent(showHook);
-                UnhookWindowsHookEx(hook);
-                tray.Visible=false;
+            var writer=new Thread(WriteReports) {IsBackground=true,Name="Hook diagnostics"};
+            writer.Start();
+            try {
+                using(var mouse=new MousePump()) {
+                    if(!mouse.Started){MessageBox.Show("无法注册鼠标钩子",Name);return;}
+                    const int ObjectShow=0x8002, SkipOwnProcess=2;
+                    var showHook=SetWinEventHook(ObjectShow,ObjectShow,Zero,shown,0,0,SkipOwnProcess);
+                    if(showHook==Zero) Log("Window show hook failed: "+Marshal.GetLastWin32Error());
+                    try {tray.Visible=true; Application.Run();}
+                    finally {
+                        if(showHook!=Zero) UnhookWinEvent(showHook);
+                        tray.Visible=false;
+                    }
+                }
+            } finally {
+                reports.CompleteAdding();
+                writer.Join(500);
             }
         }
     }

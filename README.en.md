@@ -83,7 +83,21 @@ With this setting enabled, all 67 visible controls in XMBC 2.20.5 stayed within 
 
 **To undo the change**, clear the checkbox or restore the previous option, then fully quit and restart the affected app.
 
-If the window does not move at all, check where you clicked on the title bar and review [administrator permissions](#getting-started).
+If the window does not move, move the pointer continuously for about three seconds, then middle-click the title bar again. The app checks the pointer position once per second. If it detects two position changes without receiving any mouse events, it automatically reinstalls the mouse hook. Recovery preserves the pause setting and does not replay missed clicks. If the problem persists, check whether the app is paused, where you clicked on the title bar, and [administrator permissions](#getting-started).
+
+### Mouse hook diagnostics
+
+The mouse hook and recovery timer run on a dedicated thread. The main thread handles the tray and window show events. A background thread writes to `%LOCALAPPDATA%\MiddleClickMove\hook.log`. The next write after 1 MiB rotates the log, keeping one backup as `hook.log.1`. Elevated instances write only with the same user's standard desktop privileges. Entries may be lost if the shell is unavailable or the file is unwritable. Window moves continue independently.
+
+| Event | Meaning |
+|---|---|
+| `slow-callback` | A mouse callback took at least 50 ms. `localMs` measures local handling. `totalMs` also includes time waiting for downstream hooks. |
+| `hit-test-failed` | A title bar query failed. The entry includes elapsed time and the Windows error code. 1460 means timeout and 0 means no specific error was reported. |
+| `watchdog-delayed` | At least 1.5 seconds elapsed between checks. A stalled thread or system sleep can cause this. |
+| `hook-reinstalled` | The pointer moved without callbacks and the hook was reinstalled. This alone cannot confirm a timeout. |
+| `install-failed`, `recovery-failed` | Initial registration or reinstallation failed. The entry includes the Windows error code. |
+
+For middle clicks with a known target, diagnostics include its process ID and name when available. Default logging omits normal clicks, window titles and pointer coordinates.
 
 ## Build from source
 
