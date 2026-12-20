@@ -32,6 +32,7 @@ static partial class MiddleClickMove
     delegate IntPtr Hook(int code, IntPtr msg, IntPtr data);
     delegate void WinEvent(IntPtr hook,int evt,IntPtr h,int obj,int child,int thread,int time);
     static readonly WinEvent shown=WindowShown;
+    static readonly WinEvent restored=WindowRestored;
     [DllImport(U,SetLastError=true)] static extern IntPtr SetWinEventHook(int first,int last,IntPtr module,WinEvent proc,int pid,int tid,int flags);
     [DllImport(U)] static extern bool UnhookWinEvent(IntPtr hook);
     delegate bool MonitorProc(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr param);
@@ -361,6 +362,30 @@ static partial class MiddleClickMove
     }
 
     // EVENT_OBJECT_SHOW also fires when the launcher is reopened from its tray.
+    static void WindowRestored(IntPtr eventHook,int evt,IntPtr h,int obj,int child,int thread,int time) {
+        if(paused || obj!=0 || child!=0 || h==Zero || GetAncestor(h,3)!=h) return;
+        var cls=new StringBuilder(64);
+        GetClassName(h,cls,cls.Capacity);
+        int pid;
+        if(cls.ToString()!="SDL_app" || GetWindowThreadProcessId(h,out pid)==0) return;
+        int generation=Volatile.Read(ref moveGeneration);
+        Task.Run(async ()=>{
+            try {
+                if(AppName(h)!="steamwebhelper") return;
+                // Steam can apply its normal size after Windows restores the maximized state.
+                foreach(int delay in new[]{80,220}) {
+                    await Task.Delay(delay).ConfigureAwait(false);
+                    int current;
+                    if(paused || generation!=Volatile.Read(ref moveGeneration) ||
+                       GetWindowThreadProcessId(h,out current)==0 || current!=pid ||
+                       !IsWindowVisible(h) || IsIconic(h) || !IsZoomed(h) || GetAsyncKeyState(1)<0) return;
+                    var target=MonitorFromWindow(h,2);
+                    AlignSteam(h,target,Work(target));
+                }
+            } catch(Exception ex) { Log(ex.ToString()); }
+        });
+    }
+
     // Filter on the tray thread and let the worker wait for the main UI.
     static void WindowShown(IntPtr eventHook,int evt,IntPtr h,int obj,int child,int thread,int time) {
         if(paused || obj!=0 || child!=0 || h==Zero || GetAncestor(h,3)!=h) return;
@@ -647,11 +672,14 @@ static partial class MiddleClickMove
             try {
                 using(var mouse=new MousePump()) {
                     if(!mouse.Started){MessageBox.Show("无法注册鼠标钩子",Name);return;}
-                    const int ObjectShow=0x8002, SkipOwnProcess=2;
+                    const int ObjectShow=0x8002, MinimizeEnd=0x0017, SkipOwnProcess=2;
                     var showHook=SetWinEventHook(ObjectShow,ObjectShow,Zero,shown,0,0,SkipOwnProcess);
                     if(showHook==Zero) Log("Window show hook failed: "+Marshal.GetLastWin32Error());
+                    var restoreHook=SetWinEventHook(MinimizeEnd,MinimizeEnd,Zero,restored,0,0,SkipOwnProcess);
+                    if(restoreHook==Zero) Log("Window restore hook failed: "+Marshal.GetLastWin32Error());
                     try {tray.Visible=true; Application.Run();}
                     finally {
+                        if(restoreHook!=Zero) UnhookWinEvent(restoreHook);
                         if(showHook!=Zero) UnhookWinEvent(showHook);
                         tray.Visible=false;
                     }

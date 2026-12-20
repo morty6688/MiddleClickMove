@@ -60,7 +60,7 @@ Title bar detection and layout are independent. For normal windows without a sta
 | Starward | Default detection | If a DPI change exposes the hidden frame margins, asks Starward to refresh the frame to remove white edges |
 | Honkai Impact 3rd (mab), March7th Assistant | App-specific, click the top center of the main window, clear of buttons on either end | Maximizes only if the window still cannot fit after general correction |
 | Zenless Zone Zero (OneDragon) | App-specific, click the gap between the app name on the left and the version information on the right | Maximizes only if the window still cannot fit after general correction |
-| Steam | Native | Steam-specific correction only if the bounds are still off after general handling |
+| Steam | Native | Align a maximized window with the current work area if its bounds are wrong after a monitor move or a restore from minimized |
 | X-Mouse Button Control (XMBC) | Native | General, tested with both apps running as administrator and System (Enhanced) scaling enabled for XMBC |
 
 **Automatic adjustment on open.** While running and unpaused, MiddleClickMove briefly checks the main windows of the miHoYo Launcher, mab, OneDragon and March7th Assistant when shown. It repositions out-of-bounds windows on the same monitor, then tries proportional scaling if necessary. If a game assistant’s minimum size still exceeds the work area, it maximizes on that monitor. Windows that already fit stay unchanged. Run MiddleClickMove as administrator for elevated apps.
