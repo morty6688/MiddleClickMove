@@ -60,6 +60,7 @@ Title bar detection and layout are independent. For normal windows without a sta
 | Starward | Default detection | If a DPI change exposes the hidden frame margins, asks Starward to refresh the frame to remove white edges |
 | Honkai Impact 3rd (mab), March7th Assistant | App-specific, click the top center of the main window, clear of buttons on either end | Maximizes only if the window still cannot fit after general correction |
 | Zenless Zone Zero (OneDragon) | App-specific, click the gap between the app name on the left and the version information on the right | Maximizes only if the window still cannot fit after general correction |
+| Readest | In the library, middle-click the middle of the search field or the gap before the menu on its right. In the reader, middle-click the book title at the top. Only the clicked window moves. | General |
 | Steam | Native | Align a maximized window with the current work area if its bounds are wrong after a monitor move or a restore from minimized |
 | X-Mouse Button Control (XMBC) | Native | General, tested with both apps running as administrator and System (Enhanced) scaling enabled for XMBC |
 

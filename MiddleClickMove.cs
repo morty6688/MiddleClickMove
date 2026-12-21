@@ -67,13 +67,15 @@ static partial class MiddleClickMove
     [DllImport(U)] static extern int GetDpiForWindow(IntPtr h);
     [DllImport(U)] static extern int GetWindowThreadProcessId(IntPtr h,out int pid);
     [DllImport(U)] static extern int GetClassName(IntPtr h,StringBuilder b,int n);
+    [DllImport(U,CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attr,out Rect r,int size);
     [DllImport(U)] static extern bool DestroyIcon(IntPtr icon);
 
     // Only the main windows below need a DPI-scaled client-area fallback.
     static bool AppCaption(IntPtr h,Point pt,string cls) {
         const int MaximizeBox=0x10000;
-        if(!cls.StartsWith("Qt",StringComparison.Ordinal) || GetAncestor(h,3)!=h) return false;
+        bool tauri=cls=="Tauri Window";
+        if((!tauri && !cls.StartsWith("Qt",StringComparison.Ordinal)) || GetAncestor(h,3)!=h) return false;
         Rect outer;
         int dpi=GetDpiForWindow(h);
         if(dpi<=0 || !GetWindowRect(h,out outer)) return false;
@@ -81,6 +83,19 @@ static partial class MiddleClickMove
         double unit=96.0/dpi;
         double y=(pt.Y-frame.T)*unit;
         double left=(pt.X-frame.L)*unit,right=(frame.R-pt.X)*unit;
+        if(tauri) {
+            if(y<6 || y>=40 || left<72 || right<204 || AppName(h)!="readest") return false;
+            // Both WebViews report HTCLIENT. Readest names each window by its current role.
+            var title=new StringBuilder(16);
+            GetWindowText(h,title,title.Capacity);
+            string name=title.ToString();
+            if(name=="Readest")
+                // The library lets users drag by the search input. Skip its trailing actions.
+                return right>=416 || (right<=248 && left+right>=640);
+            // The reader can have a pinned sidebar before the book toolbar.
+            return name.StartsWith("Readest - ",StringComparison.Ordinal) &&
+                   left>=240 && left>=0.45*(left+right) && right>=240;
+        }
         if(y<0 || y>=32 || right<180 || left<64) return false;
         // HYP's main window has no maximize button. Exclude the game rail and
         // require the embedded Chromium surface, not a Qt dialog.
