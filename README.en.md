@@ -114,4 +114,4 @@ Try moving maximized, normal, and oversized windows in both directions between m
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [MITNC-1.0](LICENSE).
